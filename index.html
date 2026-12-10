@@ -42,11 +42,12 @@ async function changeRole(id,role){const{error}=await sb.from('profiles').update
 $('exportBtn').onclick=()=>{const v=filtered(),rows=[['employee','email','date','start','end','duration_minutes','description'],...v.map(x=>{const p=profiles.find(y=>y.id===x.user_id)||{};return[p.full_name,p.email,x.work_date,x.start_time,x.end_time,x.duration_minutes,x.description]})],csv=rows.map(r=>r.map(v=>`"${String(v??'').replaceAll('"','""')}"`).join(',')).join('\n'),url=URL.createObjectURL(new Blob([csv],{type:'text/csv'})),a=document.createElement('a');a.href=url;a.download='linkotech-timesheet.csv';a.click();URL.revokeObjectURL(url)};
 
 let reviewable=[],reviewEvents=[],reviewBusy=false;
+const reviewFeedback=new Map();
 async function loadReviews(){
  const [a,b]=await Promise.all([sb.rpc('timesheet_reviewable_profiles'),sb.rpc('timesheet_my_reviews')]);
  $('reviewPanel').classList.remove('hidden');
- if(a.error||b.error||!Array.isArray(a.data)||!Array.isArray(b.data)){reviewable=[];reviewEvents=[];$('reviewList').replaceChildren();msg($('reviewMessage'),'Review service unavailable. No approval can be submitted.');return}
- reviewable=a.data;reviewEvents=b.data;renderReviews();
+ if(a.error||b.error||!Array.isArray(a.data)||!Array.isArray(b.data)){reviewable=[];reviewEvents=[];$('reviewList').replaceChildren();msg($('reviewMessage'),'Review service unavailable. No approval can be submitted.');return false}
+ reviewable=a.data;reviewEvents=b.data;renderReviews();return true;
 }
 function snapshotFor(profile,month){
  return entries.filter(e=>e.user_id===profile&&e.work_date.startsWith(month)).sort((a,b)=>a.work_date.localeCompare(b.work_date)||a.id.localeCompare(b.id)).map(e=>({id:e.id,work_date:e.work_date,duration_minutes:e.duration_minutes,start_time:e.start_time,end_time:e.end_time,description:e.description}));
@@ -57,29 +58,54 @@ function renderReviews(){
  for(const e of entries){if(e.user_id===currentUser.id||reviewable.includes(e.user_id)){const m=e.work_date.slice(0,7);pairs.set(e.user_id+':'+m,[e.user_id,m])}}
  for(const [profile,month] of Array.from(pairs.values()).sort((a,b)=>b[1].localeCompare(a[1]))){
   const snap=snapshotFor(profile,month),events=reviewEvents.filter(e=>e.profileId===profile&&e.month===month),approved=events.find(e=>e.action==='approve'),decision=events.filter(e=>e.action!=='comment').at(-1);
-  const card=document.createElement('article');card.style.cssText='border:1px solid #ccd8d5;border-radius:12px;padding:14px;margin:12px 0';
+  const card=document.createElement('article');card.style.cssText='border:1px solid #ccd8d5;border-radius:12px;padding:14px;margin:12px 0;min-width:0;overflow-wrap:anywhere';
   const heading=document.createElement('h3');heading.textContent=(profiles.find(p=>p.id===profile)?.full_name||'Employee')+' · '+month;card.append(heading);
   const status=document.createElement('p');status.textContent=(approved?'Approved · locked':decision?.action==='reject'?'Rejected':'Pending review')+' · '+duration(snap.reduce((n,x)=>n+x.duration_minutes,0))+' · '+snap.length+' entries';card.append(status);
   const detail=document.createElement('details'),summary=document.createElement('summary');summary.textContent='View complete month';detail.append(summary);
   for(const row of snap){const p=document.createElement('p');p.textContent=row.work_date+' · '+row.start_time+'–'+row.end_time+' · '+duration(row.duration_minutes)+' · '+row.description;detail.append(p)}card.append(detail);
   for(const event of events){const p=document.createElement('p');p.textContent=event.action+' · '+event.reviewer+' · '+event.date.slice(0,10)+(event.comment?' — '+event.comment:'');card.append(p)}
+  const feedback=document.createElement('p');feedback.setAttribute('role','status');feedback.setAttribute('aria-live','polite');const saved=reviewFeedback.get(profile+':'+month);if(saved)msg(feedback,saved.text,saved.ok);
   if(reviewable.includes(profile)){
    const comment=document.createElement('textarea');comment.maxLength=1200;comment.placeholder='Reviewer comment / reason for rejection';comment.setAttribute('aria-label','Reviewer comment');card.append(comment);
    const actions=document.createElement('div');actions.className='row';
-   const make=(label,action,cls)=>{const button=document.createElement('button');button.type='button';button.className=cls;button.textContent=label;button.onclick=()=>submitReview(profile,month,action,comment.value,snap);actions.append(button)};
+   const confirmation=document.createElement('label');confirmation.style.cssText='display:flex;align-items:center;gap:8px;margin:10px 0;font-size:14px;font-weight:500';
+   const check=document.createElement('input');check.type='checkbox';check.style.width='auto';confirmation.append(check,document.createTextNode('I reviewed the full month and confirm approval will lock all its entries.'));
+   if(!approved)card.append(confirmation);
+   const make=(label,action,cls)=>{const button=document.createElement('button');button.type='button';button.className=cls;button.textContent=label;button.onclick=()=>submitReview(profile,month,action,comment.value,snap,{feedback,actions,approvedConfirmed:check.checked});actions.append(button)};
    if(!approved){make('Approve full month','approve','');make('Reject','reject','danger')}make('Comment','comment','secondary');card.append(actions);
-  }root.append(card)
+  }card.append(feedback);root.append(card)
  }
  if(!pairs.size)root.textContent='No reviewable timesheet periods.'
 }
-async function submitReview(profile,month,action,comment,snapshot){
- if(reviewBusy||!reviewable.includes(profile))return;
- if(action!=='approve'&&!comment.trim())return msg($('reviewMessage'),'Enter a comment or rejection reason.');
- if(action==='approve'&&!window.confirm('Approve the complete reviewed month and lock all its time entries?'))return;
- reviewBusy=true;msg($('reviewMessage'),'Submitting review…',true);
- try{const r=await sb.rpc('timesheet_review_month',{p_profile:profile,p_start:month+'-01',p_action:action,p_comment:comment,p_snapshot:snapshot});if(r.error||r.data?.action!==action)throw Error(r.error?.message||'review_not_confirmed');msg($('reviewMessage'),'Review saved: '+action,true);await loadReviews()}
- catch(e){msg($('reviewMessage'),'Review not saved: '+e.message)}finally{reviewBusy=false}
+async function submitReview(profile,month,action,comment,snapshot,ui){
+ const key=profile+':'+month;
+ const matches=e=>e.profileId===profile&&e.month===month&&e.action===action&&e.comment===comment.trim();
+ const before=reviewEvents.filter(matches).length;
+ const tell=(text,ok=false)=>{reviewFeedback.set(key,{text,ok});msg(ui.feedback,text,ok);msg($('reviewMessage'),text,ok)};
+ if(reviewBusy)return tell('Another review is being saved. Try again when it finishes.');
+ if(!reviewable.includes(profile))return tell('You are not assigned to review this employee.');
+ if(action!=='approve'&&!comment.trim())return tell('Enter a comment or rejection reason above.');
+ if(action==='approve'&&!ui.approvedConfirmed)return tell('Check the approval confirmation above first.');
+ reviewBusy=true;const buttons=Array.from(ui.actions.querySelectorAll('button'));buttons.forEach(b=>b.disabled=true);tell('Saving '+action+'…',true);
+ try{
+  const r=await sb.rpc('timesheet_review_month',{p_profile:profile,p_start:month+'-01',p_action:action,p_comment:comment.trim(),p_snapshot:snapshot});
+  if(r.error||r.data?.action!==action||typeof r.data?.id!=='string')throw Error(r.error?.message||'review_not_confirmed');
+  tell('Saved: '+action+'. Checking the recorded review…',true);
+  const loaded=await loadReviews();
+  if(!loaded||reviewEvents.filter(matches).length<=before){
+   // A returned write ID is confirmation, but missing readback must never trigger automatic retry.
+   const text='Review saved by server. Refresh the page to verify the displayed history; do not submit again.';
+   reviewFeedback.set(key,{text,ok:true});msg($('reviewMessage'),text,true);msg(ui.feedback,text,true);if(loaded)renderReviews();return;
+  }
+  const text=action==='approve'?'Approved — full month locked.':action==='reject'?'Rejected — not payable.':'Comment saved.';
+  reviewFeedback.set(key,{text,ok:true});msg($('reviewMessage'),text,true);renderReviews();
+ }catch(e){
+  const code=e instanceof Error?e.message:String(e);
+  const known={timesheet_changed:'Timesheet changed. Refresh and review the latest entries.',period_not_closed:'This month has not ended. Approval is available after month-end.',approved_period_locked:'This month is already approved and locked.',reviewer_not_assigned:'You are not the assigned reviewer.',legacy_approval_conflict:'Existing payroll requires accounting review.'};
+  tell('Review not confirmed: '+(known[code]||code)+'. Refresh before retrying.');
+ }finally{reviewBusy=false;buttons.forEach(b=>b.disabled=false)}
 }
+
 
 init();
 </script>
