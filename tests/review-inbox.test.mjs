@@ -1,0 +1,4 @@
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';
+const html=fs.readFileSync('index.html','utf8');const c={};vm.runInNewContext(html.match(/function managerReviewStatus\([\s\S]*?\n\}/)[0],c);
+const e={id:'a',work_date:'2026-10-01',start_time:'09:00:00',end_time:'10:00:00',duration_minutes:60,description:'Work'};
+test('review inbox archives completed actions and returns modified snapshots',()=>{assert.equal(c.managerReviewStatus([e],[]),'Pending');for(const [action,status] of [['comment','Commented'],['reject','Rejected'],['approve','Approved']])assert.equal(c.managerReviewStatus([e],[{action,snapshot:[e]}]),status);assert.equal(c.managerReviewStatus([{...e,description:'Changed'}],[{action:'reject',snapshot:[e]}]),'Pending');assert.match(html,/if\(reviewable.includes\(profile\)&&!showReviewArchive&&reviewStatus!=="Pending"\)continue/);assert.match(html,/Review history/)});
